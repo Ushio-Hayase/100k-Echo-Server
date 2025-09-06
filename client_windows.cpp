@@ -1,71 +1,98 @@
 #include <WinSock2.h>
 
+#include <atomic>
 #include <chrono>
-#include <ctime>
 #include <iostream>
+#include <thread>
+#include <vector>
 
 #pragma comment(lib, "ws2_32.lib")
 
-constexpr int MAX_BUFSIZE = 1024;
+constexpr int BUF_SIZE = 1024;
+constexpr int THREAD_COUNT = 16;
+constexpr int MAX_CONNECT = 12000;
 
-int connection = 0;
+std::atomic<int> connection_count = 0;
+HANDLE h_iocp;
+sockaddr_in server_addr;
 
-int main()
+void worker()
 {
-    std::ios_base::sync_with_stdio(0);
-    std::cout.tie(0);
+    std::string str = "Hello, world!";
+    char send_buf[BUF_SIZE];
+    std::fill(send_buf, send_buf + BUF_SIZE, 0);
+    strncpy(send_buf, str.c_str(), str.length());
 
-    WSADATA wsa_data;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) return 1;
-
-    SOCKET client_socket = socket(AF_INET, SOCK_STREAM, 0);
-    if (client_socket == INVALID_SOCKET) return 1;
-
-    sockaddr_in server_addr;
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(8888);
-    server_addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-
-    if (connect(client_socket, (SOCKADDR*)&server_addr, sizeof(server_addr)) ==
-        SOCKET_ERROR)
+    for (int i = 0; i < MAX_CONNECT / THREAD_COUNT; ++i)
     {
-        std::cout << "Connect failed." << std::endl;
-        return 1;
+        SOCKET sock = socket(AF_INET, SOCK_STREAM, 0);
+        if (sock == INVALID_SOCKET)
+        {
+            std::cerr << "socket creating error : " << WSAGetLastError()
+                      << std::endl;
+
+            continue;
+        }
+
+        if (connect(sock, (sockaddr*)&server_addr, sizeof(sockaddr)) != 0)
+        {
+            std::cerr << "connecting error : " << WSAGetLastError()
+                      << std::endl;
+            closesocket(sock);
+            continue;
+        }
+        if (send(sock, send_buf, BUF_SIZE, 0) == SOCKET_ERROR)
+        {
+            std::cerr << "sending error : " << WSAGetLastError() << std::endl;
+            closesocket(sock);
+            continue;
+        }
+
+        if (CreateIoCompletionPort(reinterpret_cast<HANDLE>(sock), h_iocp, 0,
+                                   0) == nullptr)
+        {
+            std::cerr << "socket register IOCP error : " << WSAGetLastError()
+                      << std::endl;
+            closesocket(sock);
+            continue;
+        }
     }
-
-    std::cout << "Connected to server." << std::endl;
-
-    char recv_buffer[MAX_BUFSIZE];
-    char send_buffer[MAX_BUFSIZE];
-
-    std::fill_n(send_buffer, MAX_BUFSIZE, 'x');
-
-    std::chrono::system_clock::time_point start =
-        std::chrono::system_clock::now();
 
     while (true)
     {
-        if (send(client_socket, send_buffer, MAX_BUFSIZE, 0) == SOCKET_ERROR)
-        {
-            break;
-        }
+    }
+}
 
-        recv(client_socket, recv_buffer, MAX_BUFSIZE, 0);
-        ++connection;
-        clock_t now = clock();
-        std::chrono::duration<double> duration =
-            std::chrono::system_clock::now() - start;
-        if (duration.count() >= 1)
-        {
-            std::cerr << connection / duration.count() << " Message per second"
-                      << std::endl;
-            start = std::chrono::system_clock::now();
-            connection = 0;
-        }
+int main()
+{
+    WSADATA wsa_data;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0) return 1;
+
+    h_iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
+    if (h_iocp == nullptr)
+    {
+        std::cerr << "creating h_iocp error : " << GetLastError() << std::endl;
+        return 1;
     }
 
-    closesocket(client_socket);
-    WSACleanup();
+    std::vector<std::thread> thread_pool;
 
-    return 0;
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_port = htons(8888);
+    server_addr.sin_addr.S_un.S_addr = htonl(INADDR_ANY);
+
+    for (int i = 0; i < THREAD_COUNT; ++i) thread_pool.emplace_back(worker);
+
+    auto start = std::chrono::system_clock::now();
+
+    while (true)
+    {
+        auto end = std::chrono::system_clock::now();
+        if ((end - start) > std::chrono::seconds(1))
+        {
+            std::cerr << connection_count << std::endl;
+            start = std::chrono::system_clock::time_point(
+                (end - start - std::chrono::seconds(1)));
+        }
+    }
 }

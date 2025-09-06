@@ -23,28 +23,46 @@ void worker_thread(HANDLE handle)
     ULONG_PTR completion_key;
     LPOVERLAPPED overlapped;
 
-    bool result = GetQueuedCompletionStatus(
-        handle, &bytes_transferred, &completion_key, &overlapped, INFINITE);
-    ClientContext* client = reinterpret_cast<ClientContext*>(completion_key);
-
-    if (!result || bytes_transferred == 0)
+    while (true)
     {
-        if (client)
+        bool result = GetQueuedCompletionStatus(
+            handle, &bytes_transferred, &completion_key, &overlapped, INFINITE);
+        ClientContext* client =
+            reinterpret_cast<ClientContext*>(completion_key);
+
+        if (!result || bytes_transferred == 0)
         {
-            closesocket(client->socket_client_);
-            delete client;
+            if (client)
+            {
+                closesocket(client->socket_client_);
+                delete client;
+                continue;
+            }
         }
-    }
 
-    client->wsa_buf_.len = bytes_transferred;
-    DWORD flags = 0;
-    if (WSASend(client->socket_client_, &client->wsa_buf_, 1, NULL, flags,
-                &client->wsa_overlapped_, NULL) == SOCKET_ERROR)
-    {
-        if (WSAGetLastError() != WSA_IO_PENDING)
+        DWORD flags = 0;
+        if (WSARecv(client->socket_client_, &client->wsa_buf_, 1, NULL, &flags,
+                    &client->wsa_overlapped_, NULL) == SOCKET_ERROR)
         {
-            closesocket(client->socket_client_);
-            delete client;
+            if (WSAGetLastError() != WSA_IO_PENDING)
+            {
+                closesocket(client->socket_client_);
+                delete client;
+                continue;
+            }
+        }
+
+        client->wsa_buf_.len = bytes_transferred;
+        DWORD flags = 0;
+        if (WSASend(client->socket_client_, &client->wsa_buf_, 1, NULL, flags,
+                    &client->wsa_overlapped_, NULL) == SOCKET_ERROR)
+        {
+            if (WSAGetLastError() != WSA_IO_PENDING)
+            {
+                closesocket(client->socket_client_);
+                delete client;
+                continue;
+            }
         }
     }
 }
@@ -57,10 +75,6 @@ int main()
     HANDLE h_iocp =
         CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, MAX_WORKERTHREAD);
     if (h_iocp == NULL) return 1;
-
-    std::vector<std::thread> worker_threads;
-    for (DWORD i = 0; i < MAX_THREAD; ++i)
-        worker_threads.emplace_back(worker_thread, h_iocp);
 
     SOCKET listen_socket =
         WSASocket(AF_INET, SOCK_STREAM, 0, NULL, 0, WSA_FLAG_OVERLAPPED);
@@ -79,6 +93,10 @@ int main()
 
     std::cout << "server ready\n";
 
+    std::vector<std::thread> worker_threads;
+    for (DWORD i = 0; i < MAX_THREAD; ++i)
+        worker_threads.emplace_back(worker_thread, h_iocp);
+
     while (true)
     {
         SOCKET client_socket = accept(listen_socket, NULL, NULL);
@@ -91,20 +109,7 @@ int main()
 
         CreateIoCompletionPort((HANDLE)client->socket_client_, h_iocp,
                                (ULONG_PTR)client, 0);
-
-        DWORD flags = 0;
-        if (WSARecv(client->socket_client_, &client->wsa_buf_, 1, NULL, &flags,
-                    &client->wsa_overlapped_, NULL) == SOCKET_ERROR)
-        {
-            if (WSAGetLastError() != WSA_IO_PENDING)
-            {
-                closesocket(client->socket_client_);
-                delete client;
-            }
-        }
     }
-
-    for (auto& th : worker_threads) th.join();
 
     closesocket(listen_socket);
     CloseHandle(h_iocp);

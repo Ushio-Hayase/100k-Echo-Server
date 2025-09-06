@@ -34,7 +34,7 @@ void worker()
     std::string str = "Hello,World!";
     char send_buf[BUF_SIZE];
     std::fill(send_buf, send_buf + BUF_SIZE, 0);
-    memcpy(send_buf, str.c_str(), str.length());
+    strncpy(send_buf, str.c_str(), str.length());
 
     for (int i = 0; i < MAX_CONNECT / THREAD_COUNT; ++i)
     {
@@ -131,7 +131,8 @@ int main()
         if ((end - start) > std::chrono::seconds(1))
         {
             std::cerr << connection_count << std::endl;
-            start = end;
+            start = std::chrono::system_clock::time_point(
+                (end - start - std::chrono::seconds(1)));
         }
     }
 }
